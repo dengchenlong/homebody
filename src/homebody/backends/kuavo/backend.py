@@ -4,9 +4,10 @@ One commander at a time: an epoch guards every command, a deadman stops the base
 arm gates clamp every target before it reaches the wire. The deadman fires on the next
 base_velocity/advance/stop after DEADMAN_S of silence — the controller's own 1 s stop
 covers a driver that never touches the backend again. Observations translate at this
-boundary into homebody-native records under the Kuavo joint layout; the camera is not
-wired yet, so snapshot() returns a valid blank frame (no depth, no labels) and grip()
-refuses — the 5W v1 has no gripper channel.
+boundary into homebody-native records under the Kuavo joint layout. The torso and head
+camera are placed by the URDF chain over the odometry's base pose; the camera images are
+not wired for the sim, so snapshot() returns a valid blank frame (no depth, no labels)
+and grip() refuses — the 5W v1 has no gripper channel.
 """
 from __future__ import annotations
 
@@ -16,7 +17,6 @@ import time as _time
 
 import numpy as np
 
-from homebody.helpers.geometry import transform
 from homebody.primitives.actions import ActionRejected
 from homebody.primitives.observations import (
     Frame,
@@ -27,6 +27,7 @@ from homebody.primitives.observations import (
     kuavo_layout,
 )
 
+from .frames import UpperBody
 from .joints import from_sensor_radians
 from .limits import arm_limits
 from .port import KuavoPort
@@ -63,11 +64,17 @@ class KuavoBackend:
 
     def __init__(self, port: KuavoPort | None = None, urdf=None, deadman_s: float = DEADMAN_S,
                  layout: JointLayout | None = None):
+        if urdf is None:
+            # The arm limits, the gates and the frame poses all read this one file; a
+            # backend without it would accept every target and place the camera at the
+            # origin, so refuse at construction instead of misbehaving at run time.
+            raise ValueError("KuavoBackend needs the arm URDF (profile.urdf_path())")
         self._port = port if port is not None else KuavoPort()
         self._deadman_s = float(deadman_s)
         self._base_deadman = BaseDeadman(self._deadman_s)
         self.layout = kuavo_layout() if layout is None else layout
-        limits = arm_limits(urdf) if urdf is not None else None
+        self._upper_body = UpperBody(urdf)
+        limits = arm_limits(urdf)
         self._limits: dict[str, tuple[tuple[float, ...], tuple[float, ...]]] = {}
         self._gates: dict[str, ArmGate] = {}
         self._last_arm_time: dict[str, float] = {}
@@ -77,12 +84,11 @@ class KuavoBackend:
         self._primed: set[str] = set()
         self._stop_lock = threading.Lock()
         self._closed = False
-        if limits is not None:
-            for side, pairs in limits.items():
-                lower = tuple(lo for lo, _ in pairs)
-                upper = tuple(hi for _, hi in pairs)
-                self._limits[side] = (lower, upper)
-                self._gates[side] = ArmGate(lower, upper)
+        for side, pairs in limits.items():
+            lower = tuple(lo for lo, _ in pairs)
+            upper = tuple(hi for _, hi in pairs)
+            self._limits[side] = (lower, upper)
+            self._gates[side] = ArmGate(lower, upper)
 
     # --- the Robot protocol's observation surface
     @property
@@ -175,10 +181,11 @@ class KuavoBackend:
         else:
             rgb = np.zeros((*blank.shape, 3), dtype=np.uint8)
             depth, intrinsics = blank, _BLANK_INTRINSICS
+        world_torso, world_camera = self._poses(joints)
         return Frame(self.epoch, self._sequence, self.time,
                      rgb, depth, intrinsics,
-                     transform(self._camera_position()),
-                     transform([0.0, 0.0, 0.0]),
+                     world_camera,
+                     world_torso,
                      self._base_pose(), joints,
                      {side: _blank_hand() for side in ("left", "right")},
                      np.zeros(depth.shape, dtype=np.int32), _BLANK_MAP, layout=self.layout)
@@ -200,16 +207,16 @@ class KuavoBackend:
             raise ActionRejected("No sensor frame yet")
         self._sequence += 1
         joints = np.asarray(sensors["joint_q"], dtype=float)
+        world_torso, world_camera = self._poses(joints)
         return Measurement(self.epoch, self._sequence, self.time,
-                           transform(self._camera_position()), transform([0.0, 0.0, 0.0]),
+                           world_camera, world_torso,
                            self._base_pose(), joints,
                            {side: _blank_hand() for side in ("left", "right")},
                            layout=self.layout)
 
-    def _camera_position(self):
-        """The head camera sits ahead and above the base by the biped_s62 mounting offset;
-        without a wired camera its exact pose is placeholder, so keep it at the base."""
-        return [0.0, 0.0, 0.0]
+    def _poses(self, joints):
+        """(world_torso, world_camera): the URDF chain from the odometry's base_link pose."""
+        return self._upper_body.poses(self._port.odom(), joints)
 
     def _base_pose(self):
         """[x, y, yaw] on the map from the odometry's position and orientation."""

@@ -51,6 +51,10 @@ WIRE_JOINT_ORDER: dict[str, tuple[str, ...]] = {
     "left": LEFT_ARM_JOINTS, "right": RIGHT_ARM_JOINTS,
 }
 
+# --- frame trees the Frames are built on (frames.py reads the chain in the URDF)
+TORSO_LINK = "waist_yaw_link"  # the arms' root; a Frame's world_torso is this link
+CAMERA_LINK = "head_camera_depth"  # the RealSense depth/aligned pair hangs here
+
 
 def urdf_path() -> Path:
     """The vendored biped_s62 URDF, the one place the limits and kinematics read."""
@@ -65,10 +69,10 @@ def mesh_directory() -> Path:
 
 __all__ = [
     "ARM_AUTO_SWING", "ARM_EXTERNAL", "ARM_FIXED", "ARM_JOINTS", "ARM_SLICE",
-    "BASE_MAX_ANGULAR_RPS", "BASE_MAX_LINEAR_MPS", "CONTROL_HZ", "DEADMAN_S",
+    "BASE_MAX_ANGULAR_RPS", "BASE_MAX_LINEAR_MPS", "CAMERA_LINK", "CONTROL_HZ", "DEADMAN_S",
     "LEFT_ARM_JOINTS", "MPC_ARM_ONLY", "MPC_BASE_ARM", "MPC_BASE_ONLY", "MPC_NO_CONTROL",
     "RIGHT_ARM_JOINTS", "SENSOR_JOINTS", "SERVICE_ARM_CTRL_MODE", "SERVICE_ENABLE_CONTROL",
     "SERVICE_MPC_CTRL_MODE", "TOPIC_ARM_REACH", "TOPIC_ARM_TRAJ", "TOPIC_CAMERA_COLOR_INFO",
     "TOPIC_CAMERA_RGB", "TOPIC_CMD_VEL", "TOPIC_DEPTH_ALIGNED", "TOPIC_ODOM",
-    "TOPIC_SENSORS", "WIRE_JOINT_ORDER", "mesh_directory", "urdf_path",
+    "TOPIC_SENSORS", "TORSO_LINK", "WIRE_JOINT_ORDER", "mesh_directory", "urdf_path",
 ]
