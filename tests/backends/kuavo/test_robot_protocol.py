@@ -36,6 +36,29 @@ def test_time_is_a_monotonic_clock():
     assert backend.epoch == 1
 
 
+def test_every_snapshot_is_a_new_frame():
+    """Each snapshot is one new observation, as on the MuJoCo backend (which measures as
+    it renders). The session keys recorded frames and frames skill evidence by
+    (epoch, sequence): two snapshots sharing one key make the second decision reuse the
+    first image, and make every evidence loop reject the new frame as not newer."""
+    backend, _ = make_backend()
+    first, second = backend.snapshot(), backend.snapshot()
+    assert second.sequence > first.sequence
+    assert second.frame_id != first.frame_id
+    # measure() and snapshot() share the one counter, so neither can repeat a key.
+    keys = {first.frame_id, second.frame_id, backend.measure().frame_id,
+            backend.snapshot().frame_id}
+    assert len(keys) == 4
+
+
+def test_a_new_epoch_restarts_the_frame_sequence():
+    backend, _ = make_backend()
+    backend.snapshot()
+    backend.snapshot()
+    backend.new_epoch()
+    assert backend.snapshot().sequence == 1
+
+
 def test_snapshot_without_a_camera_returns_a_valid_blank_frame():
     """The session loop consumes snapshot() unconditionally: without a camera it must
     return a valid frame whose images hold nothing, not refuse."""

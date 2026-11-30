@@ -165,14 +165,18 @@ class KuavoBackend:
         _time.sleep(result)
 
     def snapshot(self) -> Frame:
-        """One synchronized frame. When the port has a decoded camera frame — real rgb,
-        depth and intrinsics, the aligned-depth-to-rgb pair camera.md pins — the images
-        pass through; otherwise the images hold nothing (black rgb, no metric depth, no
-        labels): navigation still routes, and any skill that needs a click is refused at
-        its own argument check."""
+        """One synchronized frame. Every call is a new observation (its own sequence), as
+        on the MuJoCo backend: the session and the skills key frames by (epoch, sequence),
+        so a repeated key would hand a decision a cached image and make evidence loops
+        reject the fresh frame as not newer. When the port has a decoded camera frame —
+        real rgb, depth and intrinsics, the aligned-depth-to-rgb pair camera.md pins — the
+        images pass through; otherwise the images hold nothing (black rgb, no metric
+        depth, no labels): navigation still routes, and any skill that needs a click is
+        refused at its own argument check."""
         sensors = self._port.sensors()
         if sensors is None:
             raise ActionRejected("No sensor frame yet")
+        self._sequence += 1
         joints = np.asarray(sensors["joint_q"], dtype=float)
         blank = np.full((8, 8), np.nan, dtype=float)
         camera_frame = self._camera_frame()
