@@ -262,8 +262,11 @@ class KuavoBackend:
         return np.asarray(arms[side], dtype=float)
 
     def _dt_since(self, side: str, now: float) -> float:
+        """The raw interval since this side's last accepted command. It is not clamped to
+        the deadman: the gate needs the unclamped value to know the stream went silent,
+        and applies its own min(dt, watchdog) to the rate step."""
         last = self._last_arm_time.get(side)
-        return self._deadman_s if last is None else min(max(now - last, 0.0), self._deadman_s)
+        return self._deadman_s if last is None else max(now - last, 0.0)
 
     def _send_arm(self, side: str, q_cmd: np.ndarray) -> None:
         """Send one side's clamped block; the wire takes both blocks, radians in, and

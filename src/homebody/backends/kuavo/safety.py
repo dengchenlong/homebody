@@ -59,8 +59,12 @@ class ArmGate:
         self._last_gap = float("inf")
 
     def prime(self, q_arm) -> None:
-        """Adopt the measured pose as the first command, so enabling never jumps."""
+        """Adopt the measured pose as the first command, so enabling never jumps. The
+        not-following evidence is per stream: a freshly posed arm has no gaps to compare
+        against, and a converged hold from another stream must not harden the judge."""
         self._q_cmd = np.asarray(q_arm, dtype=float).copy()
+        self._best_gap = float("inf")
+        self._last_gap = float("inf")
 
     def arm(self, weight_target: float = 1.0, ramp_s: float = 2.0) -> None:
         self._weight_target = float(weight_target)
@@ -78,8 +82,10 @@ class ArmGate:
         return self._last_gap
 
     def __call__(self, q_target, q_meas, dt: float) -> tuple[np.ndarray, bool]:
-        """Returns (clamped command, following). A stale gap (>watchdog) holds the last
-        command and reports not-following."""
+        """Returns (clamped command, following). A refused command leaves every internal
+        value where it was: it never reached the arm, so it must not become the baseline
+        the next command steps from. A stream resuming after DT > watchdog re-bases on the
+        measured pose: the arm may have been moved while no commands arrived."""
         q_target = np.asarray(q_target, dtype=float)
         q_meas = np.asarray(q_meas, dtype=float)
         stale = dt > self.watchdog_s
@@ -91,23 +97,27 @@ class ArmGate:
         elif self._weight > self._weight_target:
             self._weight = max(self._weight_target, self._weight - step_w)
 
-        # 2. rate clamp: hold the last command when the command stream went stale
-        want = self._q_cmd.copy() if stale else q_target
+        # 2. rate clamp: a resumed stream steps from where the arm stands, at most one
+        # deadman-sized step; within a stream the baseline is the last emitted command
+        if stale:
+            self.prime(q_meas)
         max_delta = self.max_rate * min(max(dt, 0.0), self.watchdog_s)
-        self._q_cmd = np.clip(want, self._q_cmd - max_delta, self._q_cmd + max_delta)
+        candidate = np.clip(q_target, self._q_cmd - max_delta, self._q_cmd + max_delta)
 
         # 3. URDF joint limits, with a margin off each stop
-        self._q_cmd = np.clip(self._q_cmd, self.lower + LIMIT_MARGIN_RAD,
-                              self.upper - LIMIT_MARGIN_RAD)
+        candidate = np.clip(candidate, self.lower + LIMIT_MARGIN_RAD,
+                            self.upper - LIMIT_MARGIN_RAD)
 
         # 4. not-following: the measured pose must keep converging on the commanded one.
         # The judge compares against the best gap seen, with divergence slack: a single
         # tick at the rate-clamp boundary (or the deadman-sized first step) is not
         # divergence — the arm has controller-side smoothing and sensor latency.
-        gap = float(np.max(np.abs(self._q_cmd - q_meas)))
+        gap = float(np.max(np.abs(candidate - q_meas)))
         slack = self.watchdog_s * self.max_rate  # half a rate-clamp step of slack
         following = gap <= self._best_gap + slack or gap < 0.15
-        self._best_gap = min(self._best_gap, gap)
         self._last_gap = gap
-
-        return self._q_cmd.copy(), following
+        if not following:
+            return self._q_cmd.copy(), False
+        self._q_cmd = candidate
+        self._best_gap = min(self._best_gap, gap)
+        return self._q_cmd.copy(), True

@@ -326,6 +326,82 @@ def test_gate_survives_the_deadman_step_boundary():
     assert following, "the step boundary must not kill a converging arm"
 
 
+def test_a_move_after_a_converged_hold_is_not_refused():
+    """The model thinks for seconds between tasks, and every successful task ends with
+    the arm converged (gap ~0). The judge's best gap was a lifetime minimum, so that
+    hold hardened it to zero and the next stream's deadman-sized first step (0.21 rad)
+    read as divergence on the first tick the controller had not moved yet — every arm
+    motion after one successful hold refused. The history belongs to one stream."""
+    arm = [0.0, 0.3, 0.0, -0.6, 0.0, -0.3, 0.0]
+    backend, port = make_backend(joint_q=[0.0] * 4 + arm + [0.0] * 7 + [0.0] * 2)
+    backend.new_epoch()
+    for _ in range(5):  # the converged hold that used to harden the history
+        port.clock_value += 0.04
+        backend.arm_target(1, "left", arm)
+
+    port.clock_value += 5.0  # the model thinks; no arm commands arrive
+    target = list(arm)
+    target[1] += 0.6
+    for tick in range(10):
+        port.clock_value += 0.04
+        backend.arm_target(1, "left", target)  # must never raise
+        sent, _ = port.arm_traj[-1]
+        if tick >= 1:  # the stream moves the arm one tick behind the wire
+            port.joint_q[4:11] = [m + 0.5 * (c - m)
+                                  for m, c in zip(port.joint_q[4:11], sent)]
+
+
+def test_a_refused_command_does_not_ratchet_the_gate():
+    """A command refused by the gate is raised before publish, so the arm never received
+    it — yet the gate had already advanced its internal command toward it. The baseline
+    then sat further from the measured arm on every retry, the gap grew monotonically
+    and the arm stayed refused for good (only a new epoch re-primed it)."""
+    import numpy as np
+
+    from homebody.backends.kuavo.safety import ArmGate
+
+    gate = ArmGate(lower=[-1.0] * 7, upper=[1.0] * 7)
+    measured = np.zeros(7)
+    target = np.array([0.9, *([0.0] * 6)])
+    gate.prime(measured)
+    gate.arm(ramp_s=2.0)
+    refused_at = None
+    for tick in range(200):
+        _, following = gate(target, measured, 0.01)
+        if not following:
+            refused_at = tick
+            break
+    assert refused_at is not None, "a motionless arm was never flagged"
+    held = gate._q_cmd.copy()
+    for _ in range(5):  # retries against the same dead arm stay refused, at the same place
+        _, following = gate(target, measured, 0.01)
+        assert not following
+    assert np.array_equal(gate._q_cmd, held), \
+        "a refused command moved the gate's baseline although it never reached the arm"
+
+
+def test_a_resumed_stream_starts_from_where_the_arm_stands():
+    """Someone nudges the arm while the model thinks. The first command of the next
+    stream must step from the measured pose, not from the arm's stale command: the
+    published step is bounded by the rate clamp times the deadman window."""
+    arm = [0.0, 0.3, 0.0, -0.6, 0.0, -0.3, 0.0]
+    backend, port = make_backend(joint_q=[0.0] * 4 + arm + [0.0] * 7 + [0.0] * 2)
+    backend.new_epoch()
+    port.clock_value += 0.04
+    backend.arm_target(1, "left", arm)
+
+    port.clock_value += 5.0
+    moved = list(arm)
+    moved[1] = 0.0  # nudged 0.3 rad while idle
+    port.joint_q[4:11] = moved
+    target = list(arm)
+    target[1] += 0.6
+    backend.arm_target(1, "left", target)
+    sent, _ = port.arm_traj[-1]
+    assert abs(sent[1] - moved[1]) <= 0.21 + 1e-9, \
+        f"the resumed stream stepped {sent[1]:.3f} from a stale command, not from {moved[1]:.3f}"
+
+
 # --- deadman: the base stops when the commands stop, without waiting for the controller
 class CountdownClock:
     """Monotonic seconds the test moves by hand; the wall clock is never consulted."""

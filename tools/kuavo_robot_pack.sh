@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Pack the M2 on-site bundle: everything the laptop needs for the real-robot smoke.
 # Run on the dev server:  bash tools/kuavo_robot_pack.sh [output.tar.gz]
+# Default output is $HOME/kuavo_m2_bundle.tar.gz, outside the checkout: the tarball
+# must never land in the working tree (it is not ignored and it embeds this repo).
 # Then move the tarball to the laptop (scp/U盘) and untar it anywhere.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUT="${1:-$ROOT/kuavo_m2_bundle.tar.gz}"
+OUT="${1:-$HOME/kuavo_m2_bundle.tar.gz}"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 
