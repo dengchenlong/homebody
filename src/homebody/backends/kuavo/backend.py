@@ -271,10 +271,14 @@ class KuavoBackend:
     def _send_arm(self, side: str, q_cmd: np.ndarray) -> None:
         """Send one side's clamped block; the wire takes both blocks, radians in, and
         the port converts to degrees at the only crossing. The side not commanded this
-        tick holds its last command, primed from its measured pose the first time the
-        wire carries it — otherwise the zero start would drag that arm toward zero."""
+        tick holds its last command — primed from its measured pose the first time the
+        wire carries it, and re-based on it whenever that side's own stream has been
+        silent past the deadman (the arm may have been moved since): otherwise the stale
+        block would drag that arm back."""
         other = "right" if side == "left" else "left"
         self._prime_side(other)
+        if self._dt_since(other, self._port.clock()) > self._deadman_s:
+            self._gates[other].prime(self._measured_arm(other))
         left = self._gates["left"]._q_cmd if side == "right" else q_cmd
         right = q_cmd if side == "right" else self._gates["right"]._q_cmd
         self._port.publish_arm_traj(left, right)

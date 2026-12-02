@@ -402,6 +402,27 @@ def test_a_resumed_stream_starts_from_where_the_arm_stands():
         f"the resumed stream stepped {sent[1]:.3f} from a stale command, not from {moved[1]:.3f}"
 
 
+def test_a_waiting_arm_is_re_based_after_its_stream_falls_silent():
+    """The wire carries both arm blocks on every message; the uncommanded side holds its
+    last command. When that stream has been silent past the deadman the arm may have
+    been moved, and the stale block drags it back — the same hazard the resumed stream
+    fixed for the commanded arm."""
+    arm = [0.0, 0.3, 0.0, -0.6, 0.0, -0.3, 0.0]
+    backend, port = make_backend(joint_q=[0.0] * 4 + arm + [0.0] * 7 + [0.0] * 2)
+    backend.new_epoch()
+    port.clock_value += 0.04
+    backend.arm_target(1, "left", arm)  # the left stream ends converging on ARM
+
+    port.clock_value += 5.0  # the left stream is silent past the deadman
+    moved = list(arm)
+    moved[1] = 0.0  # someone nudged the left arm meanwhile
+    port.joint_q[4:11] = moved
+    backend.arm_target(1, "right", [0.0] * 7)  # the right stream moves; left rides along
+    left_sent, _ = port.arm_traj[-1]
+    assert [round(v, 9) for v in left_sent] == [round(v, 9) for v in moved], \
+        "the waiting block carried a stale command and would drag the arm back"
+
+
 # --- deadman: the base stops when the commands stop, without waiting for the controller
 class CountdownClock:
     """Monotonic seconds the test moves by hand; the wall clock is never consulted."""
