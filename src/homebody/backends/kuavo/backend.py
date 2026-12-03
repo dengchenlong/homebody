@@ -36,7 +36,9 @@ from .profile import (
     BASE_MAX_ANGULAR_RPS,
     BASE_MAX_LINEAR_MPS,
     DEADMAN_S,
+    LEFT_ARM_JOINTS,
     MPC_BASE_ARM,
+    RIGHT_ARM_JOINTS,
 )
 from .safety import ArmGate, BaseDeadman
 
@@ -82,6 +84,7 @@ class KuavoBackend:
         self._sequence = 0
         self._arm_active = False
         self._primed: set[str] = set()
+        self._plan_watched: dict[str, bool] = {}
         self._stop_lock = threading.Lock()
         self._closed = False
         for side, pairs in limits.items():
@@ -107,6 +110,7 @@ class KuavoBackend:
         self._stop_base()
         self._arm_active = False
         self._primed.clear()
+        self._plan_watched.clear()
         return self._epoch
 
     def _check_epoch(self, requested: int) -> None:
@@ -154,7 +158,46 @@ class KuavoBackend:
         if not following:
             raise ActionRejected("The arm is not following its commands")
         self._send_arm(side, q_cmd)
+        if dt > self._deadman_s:
+            # A stream is everything from a resume (silent past the deadman) on; only
+            # the resume causes a plan worth waiting for.
+            self._plan_watched[side] = True
         self._last_arm_time[side] = now
+
+    # --- reach time: post-stream waits the demos and the on-site scripts share
+    def watch_reach(self) -> None:
+        """Subscribe the controller's per-side plan durations (one Float32 per arm)."""
+        self._port.watch_reach(LEFT_ARM_JOINTS + RIGHT_ARM_JOINTS)
+
+    def _watched(self) -> list[str]:
+        return [s for s in ("left", "right") if self._plan_watched.get(s)]
+
+    def arm_settle_time(self) -> float | None:
+        """The longest plan of the streams not yet waited for, or None. The reach topics
+        latch, so a side's duration outlives its stream; it is offered only while that
+        stream is owed a wait and forgotten once waited for."""
+        sides = self._watched()
+        if not sides:
+            return None
+        heard = [self._port.arm_settle_time() for _ in sides]
+        heard = [t for t in heard if t is not None and t > 0.0]
+        return max(heard) if heard else None
+
+    def wait_for_arm_settle(self, timeout_s: float = 8.0) -> bool:
+        """Sleep the owed plan's duration once the controller reports it; False when no
+        plan arrives within TIMEOUT_S (topic missing, controller unarmed) — never blocks
+        on a contract that only promises a plan when one exists."""
+        deadline = _time.monotonic() + float(timeout_s)
+        settle = self.arm_settle_time()
+        while settle is None:
+            if _time.monotonic() >= deadline:
+                return False
+            _time.sleep(0.05)
+            settle = self.arm_settle_time()
+        _time.sleep(settle)
+        for side in self._watched():
+            self._plan_watched[side] = False
+        return True
 
     def advance(self, epoch: int, seconds: float) -> None:
         self._check_epoch(epoch)
@@ -262,11 +305,12 @@ class KuavoBackend:
         return np.asarray(arms[side], dtype=float)
 
     def _dt_since(self, side: str, now: float) -> float:
-        """The raw interval since this side's last accepted command. It is not clamped to
-        the deadman: the gate needs the unclamped value to know the stream went silent,
-        and applies its own min(dt, watchdog) to the rate step."""
+        """The raw interval since this side's last accepted command. A side that never
+        commanded counts as a resume (inf): its gate has nothing to step from. It is not
+        clamped to the deadman — the gate needs the unclamped value to know the stream
+        went silent, and applies its own min(dt, watchdog) to the rate step."""
         last = self._last_arm_time.get(side)
-        return self._deadman_s if last is None else max(now - last, 0.0)
+        return math.inf if last is None else max(now - last, 0.0)
 
     def _send_arm(self, side: str, q_cmd: np.ndarray) -> None:
         """Send one side's clamped block; the wire takes both blocks, radians in, and

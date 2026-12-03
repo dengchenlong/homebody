@@ -18,8 +18,6 @@ from .backend import KuavoBackend
 from .joints import from_sensor_radians
 from .profile import (
     CONTROL_HZ,
-    LEFT_ARM_JOINTS,
-    RIGHT_ARM_JOINTS,
     urdf_path,
 )
 
@@ -35,17 +33,10 @@ def banner(step: str) -> None:
 
 
 def wait_reach(backend, timeout_s: float = 8.0) -> None:
-    """Sleep the arm plan's duration once the controller reports it. The wire carries one
-    reach time per arm, so the port answers with the longest armed side's plan."""
-    port = backend._port
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        settle = port.arm_settle_time()
-        if settle is not None and settle > 0.0:
-            time.sleep(settle)
-            return
-        time.sleep(0.05)
-    time.sleep(3.0)  # reach topics missing: fall back to a fixed settle
+    """Sleep the stream's plan once the controller reports it; the fixed settle when the
+    reach topics stay silent (topic missing, controller unarmed)."""
+    if not backend.wait_for_arm_settle(timeout_s):
+        time.sleep(3.0)
 
 
 def main() -> int:
@@ -72,7 +63,7 @@ def main() -> int:
         print(f"               right arm = {np.round(arms['right'], 3).tolist()}")
 
         banner("② BASE_ARM + external control")
-        backend._port.watch_reach(LEFT_ARM_JOINTS + RIGHT_ARM_JOINTS)
+        backend.watch_reach()
         backend.ensure_arm_control()
         print("modes switched")
 

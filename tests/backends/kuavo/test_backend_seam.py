@@ -538,3 +538,55 @@ def test_deadman_never_publishes_to_a_closed_port(monkeypatch):
     backend.advance(1, 0.01)
     backend.stop(1)  # never raises
     assert len(port.cmd_vel) == sent
+
+
+# --- reach time: one plan per stream, waited for once
+class ReachPort(FakePort):
+    """A port whose controller already reported a plan duration (the reach topics latch)."""
+
+    settle = 1.75
+
+    def watch_reach(self, joint_names):
+        pass
+
+    def arm_settle_time(self):
+        return self.settle
+
+
+def test_a_second_arm_stream_does_not_wait_on_the_first_streams_plan():
+    """The reach topics are latched: `/lb_arm_joint_reach_time/<side>` keeps the last
+    plan's duration until that side's next plan is published. arm_settle_time() answers
+    the longest heard duration out of context, so the right arm's stream would wait again
+    for the left arm's stale plan after the left one was already waited for; within a
+    stream every tick would ask again. The plan belongs to the stream that caused it."""
+    backend = KuavoBackend(port=ReachPort([0.0] * 20), urdf=urdf_path())
+    backend.new_epoch()
+    backend.watch_reach()
+    backend.arm_target(1, "left", [0.0] * 7)
+    assert backend.arm_settle_time() == pytest.approx(1.75)
+    backend.wait_for_arm_settle()
+    assert backend.arm_settle_time() is None, "the waited-for plan is still offered"
+
+    backend._port.clock_value += 5.0  # a new stream: its plan is waited for
+    backend.arm_target(1, "right", [0.0] * 7)
+    assert backend.arm_settle_time() == pytest.approx(1.75)
+    backend.wait_for_arm_settle()
+
+    backend._port.clock_value += 0.04  # the next tick lands inside the deadman
+    ReachPort.settle = 0.4  # same stream, a tick later: the controller's next plan
+    backend.arm_target(1, "right", [0.0] * 7)  # inside the deadman: not a resume
+    assert backend.arm_settle_time() is None, \
+        "a tick inside an already-waited stream asked to wait again"
+
+
+def test_a_stalled_arm_stream_reports_no_new_plan(monkeypatch):
+    """wait_for_arm_settle() must return: a side that never publishes a plan (topic
+    missing, controller not armed yet) would otherwise sleep forever on a contract that
+    only promises a plan when one exists. The wait is bounded and says it timed out."""
+    backend = KuavoBackend(port=ReachPort([0.0] * 20), urdf=urdf_path())
+    ReachPort.settle = None
+    backend.new_epoch()
+    backend.watch_reach()
+    backend.arm_target(1, "left", [0.0] * 7)
+    monkeypatch.setattr("homebody.backends.kuavo.backend._time.sleep", lambda _s: None)
+    assert backend.wait_for_arm_settle(timeout_s=0.0) is False

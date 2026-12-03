@@ -75,7 +75,7 @@ def main() -> int:
         right = np.round(sensors["joint_q"][11:18], 3).tolist()
         print(f"20 joints ok; left arm = {left}\n             right arm = {right}")
         banner("② BASE_ARM + external control")
-        backend._port.watch_reach(tuple(f"zarm_{s}{i}_joint" for s in ("l", "r") for i in range(1, 8)))
+        backend.watch_reach()
         backend.ensure_arm_control()
         print("modes switched (verify with: rostopic echo /mobile_manipulator/lb_mpc_control_mode)")
 
@@ -91,9 +91,10 @@ def main() -> int:
                 time.sleep(1.0 / ARM_STEP_HZ)
             if stopping:
                 break
-            # the controller's own plan duration when it reports one, else a fixed settle
-            settle = backend._port.arm_settle_time()
-            time.sleep(settle if settle and settle > 0.0 else 3.0)
+            # this stream's own plan when the controller reports one, else a fixed settle;
+            # the reach topics latch, so a plain port read would wait on another arm's plan
+            if not backend.wait_for_arm_settle():
+                time.sleep(3.0)
             now = backend._measured_arm(side)
             print(f"{side} now = {np.round(now, 3).tolist()}")
         if stopping:
